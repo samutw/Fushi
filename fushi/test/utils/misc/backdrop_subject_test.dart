@@ -137,67 +137,7 @@ void main() {
     );
   });
 
-  group('BackdropSubjectCache', () {
-    const BackdropSubject subject = BackdropSubject(
-      center: 0.5,
-      start: 0.4,
-      end: 0.6,
-    );
-
-    test('同一张图只算一次（含并发请求）；没有主体也记住', () async {
-      final Map<ImageProvider, int> calls = <ImageProvider, int>{};
-      final MemoryImage a = MemoryImage(Uint8List.fromList(<int>[1]));
-      final MemoryImage b = MemoryImage(Uint8List.fromList(<int>[2]));
-      final BackdropSubjectCache cache = BackdropSubjectCache(
-        analyze: (ImageProvider image) async {
-          calls.update(image, (int n) => n + 1, ifAbsent: () => 1);
-          return image == a ? subject : null;
-        },
-      );
-      expect(cache.isResolved(a), isFalse);
-      final List<BackdropSubject?> both = await Future.wait(
-        <Future<BackdropSubject?>>[cache.resolve(a), cache.resolve(a)],
-      );
-      expect(both, <BackdropSubject?>[subject, subject]);
-      expect(await cache.resolve(b), isNull);
-      expect(await cache.resolve(b), isNull);
-      expect(calls, <ImageProvider, int>{a: 1, b: 1});
-      expect(cache.isResolved(b), isTrue);
-      expect(cache.peek(a), subject);
-    });
-
-    test('分析抛错记 null、不再重试', () async {
-      int calls = 0;
-      final BackdropSubjectCache cache = BackdropSubjectCache(
-        analyze: (ImageProvider _) async {
-          calls++;
-          throw StateError('decode failed');
-        },
-      );
-      final MemoryImage a = MemoryImage(Uint8List.fromList(<int>[1]));
-      expect(await cache.resolve(a), isNull);
-      expect(await cache.resolve(a), isNull);
-      expect(calls, 1);
-    });
-
-    test('超过上限按最近使用淘汰', () async {
-      final BackdropSubjectCache cache = BackdropSubjectCache(
-        capacity: 2,
-        analyze: (ImageProvider _) async => subject,
-      );
-      final List<MemoryImage> images = <MemoryImage>[
-        for (int i = 0; i < 3; i++) MemoryImage(Uint8List.fromList(<int>[i])),
-      ];
-      await cache.resolve(images[0]);
-      await cache.resolve(images[1]);
-      cache.peek(images[0]); // 0 变成最近使用，1 最旧。
-      await cache.resolve(images[2]);
-      expect(cache.length, 2);
-      expect(cache.isResolved(images[0]), isTrue);
-      expect(cache.isResolved(images[1]), isFalse);
-      expect(cache.isResolved(images[2]), isTrue);
-    });
-
+  group('analyzeBackdropSubject', () {
     testWidgets('默认实现：真实解码 → 缩图 → 定位', (WidgetTester tester) async {
       final BackdropSubject? s = await tester.runAsync<BackdropSubject?>(
         () async {
@@ -220,9 +160,10 @@ void main() {
             format: ui.ImageByteFormat.png,
           );
           image.dispose();
-          final BackdropSubjectCache cache = BackdropSubjectCache()
-            ..loadTimeout = null;
-          return cache.resolve(MemoryImage(png!.buffer.asUint8List()));
+          return analyzeBackdropSubject(
+            MemoryImage(png!.buffer.asUint8List()),
+            null,
+          );
         },
       );
       expect(s, isNotNull);

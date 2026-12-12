@@ -713,23 +713,40 @@ class _FushiCoverBlockState extends State<FushiCoverBlock>
   ImageProvider? _aspectSource() =>
       widget.backdropAspectRatio != null ? null : _backdropImage();
 
-  /// 背景图里的主体位置（[backdropSubjectCache]）；null = 没算完 / 没有清楚的
-  /// 主体，背景图按原样靠结束侧铺。
+  /// 背景图里的主体位置（[backdropSubjectCache]）；null = 没有清楚的主体，背景图
+  /// 按原样靠结束侧铺。
   BackdropSubject? _subject;
   ImageProvider? _subjectFor;
+
+  /// 主体位置还没算出来：背景图先不显示（[_revealBackdrop]），算出来再淡入到
+  /// 最终位置，不先按原摆法画一两帧再跳过去。分析要等的就是这张图解码，所以
+  /// 只比原来晚一两帧出现；缓存里有的（第二次起）直接显示。
+  bool _subjectPending = false;
 
   void _resolveSubject() {
     final ImageProvider? image = _backdropImage();
     if (image == _subjectFor) return;
     _subjectFor = image;
-    // 换了图：先取缓存里的（没有就 null = 原摆法），不留上一张的位置。
+    // 换了图：先取缓存里的，不留上一张的位置。
     _subject = image == null ? null : backdropSubjectCache.peek(image);
-    if (image == null || backdropSubjectCache.isResolved(image)) return;
-    backdropSubjectCache.resolve(image).then((BackdropSubject? s) {
-      if (!mounted || _subjectFor != image || s == _subject) return;
-      setState(() => _subject = s);
+    _subjectPending = image != null && !backdropSubjectCache.isResolved(image);
+    if (!_subjectPending) return;
+    backdropSubjectCache.resolve(image!).then((BackdropSubject? s) {
+      if (!mounted || _subjectFor != image) return;
+      setState(() {
+        _subject = s;
+        _subjectPending = false;
+      });
     });
   }
+
+  /// 背景图在主体位置算出来之前透明，之后淡入（见 [_subjectPending]）。
+  Widget _revealBackdrop(Widget child) => AnimatedOpacity(
+    opacity: _subjectPending ? 0 : 1,
+    duration: fushiMotionDuration(context, FushiMotion.medium),
+    curve: FushiMotion.standard,
+    child: child,
+  );
 
   /// 前景封面槽（海报 / 书封）按比例定宽用的图源：首个封面（最前那本）。
   /// 横版摆法的首个封面是背景剧照、唱片摆法另有几何，不探。
@@ -1006,7 +1023,7 @@ class _FushiCoverBlockState extends State<FushiCoverBlock>
         if (_hasBackdrop) ...<Widget>[
           _posed(
             geo.slots.first,
-            _fadedBackdrop(widget.backdrop!, direction, geo),
+            _revealBackdrop(_fadedBackdrop(widget.backdrop!, direction, geo)),
           ),
           _shade(colors),
         ],
@@ -1024,7 +1041,9 @@ class _FushiCoverBlockState extends State<FushiCoverBlock>
       return <Widget>[
         _posed(
           geo.slots.first,
-          _withCoverOverlay(_fadedBackdrop(covers.first, direction, geo)),
+          _withCoverOverlay(
+            _revealBackdrop(_fadedBackdrop(covers.first, direction, geo)),
+          ),
         ),
         _shade(colors),
       ];

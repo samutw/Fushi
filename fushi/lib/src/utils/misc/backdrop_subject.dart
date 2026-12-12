@@ -12,6 +12,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
+import 'package:fushi/src/utils/misc/image_analysis_cache.dart';
 import 'package:fushi/src/utils/misc/image_provider_rgba.dart';
 
 /// 主体分析的缩图长边：3:1 横幅约 160 × 54，够定位、量化开销可忽略。
@@ -167,94 +168,24 @@ BackdropSubject? backdropSubjectFromRgba(
   return BackdropSubject(center: center, start: s, end: e);
 }
 
-/// 背景图 → 主体位置的进程内缓存（同一张背景图在首页 / 库页来回切换不重算）。
-///
-/// 结构同 `CoverColorSchemeCache`：已算好的按最近使用淘汰（LRU，上限
-/// [capacity]），正在算的请求共用一个 Future、不计入上限；加载失败 / 没有清楚的
-/// 主体都记 null，不再重试。缩图 160 像素长边、逐像素一次距离判断，最多约 2.5
-/// 万像素，在 UI isolate 上远低于 1 ms，不另起 isolate。
-class BackdropSubjectCache {
-  BackdropSubjectCache({this.capacity = 256, this.analyze})
-    : assert(capacity > 0);
-
-  /// 最多保留多少个已算好的结果。
-  final int capacity;
-
-  /// 分析实现（测试注入）；null = 缩图后 [backdropSubjectFromRgba]。
-  final Future<BackdropSubject?> Function(ImageProvider image)? analyze;
-
-  /// 默认实现等图片加载的超时；null = 不设超时（测试套件统一置 null，见
-  /// `test/flutter_test_config.dart` 的 `installNoCoverSeedLoadTimeout`）。
-  @visibleForTesting
-  Duration? loadTimeout = const Duration(seconds: 10);
-
-  // 默认 Map 按插入顺序迭代，命中时删了重插即「最近使用」。
-  final Map<ImageProvider, BackdropSubject?> _done =
-      <ImageProvider, BackdropSubject?>{};
-  final Map<ImageProvider, Future<BackdropSubject?>> _pending =
-      <ImageProvider, Future<BackdropSubject?>>{};
-
-  /// 当前缓存的已算好条目数（测试用）。
-  @visibleForTesting
-  int get length => _done.length;
-
-  /// 已经算过（有没有主体都算）。
-  bool isResolved(ImageProvider image) => _done.containsKey(image);
-
-  /// 已算好的结果；没算过 / 没有清楚的主体返回 null。
-  BackdropSubject? peek(ImageProvider image) {
-    if (!_done.containsKey(image)) return null;
-    final BackdropSubject? value = _done.remove(image);
-    _done[image] = value;
-    return value;
-  }
-
-  Future<BackdropSubject?> resolve(ImageProvider image) {
-    if (_done.containsKey(image)) {
-      return Future<BackdropSubject?>.value(peek(image));
-    }
-    return _pending[image] ??= _compute(image);
-  }
-
-  Future<BackdropSubject?> _compute(ImageProvider image) async {
-    BackdropSubject? subject;
-    try {
-      final Future<BackdropSubject?> Function(ImageProvider image)? inject =
-          analyze;
-      if (inject != null) {
-        subject = await inject(image);
-      } else {
-        final ImageRgba? sample = await sampleImageProviderRgba(
-          image,
-          maxSide: kBackdropSubjectSampleSide,
-          loadTimeout: loadTimeout,
-        );
-        subject = sample == null
-            ? null
-            : backdropSubjectFromRgba(
-                sample.pixels,
-                sample.width,
-                sample.height,
-              );
-      }
-    } on Object {
-      subject = null;
-    }
-    _done[image] = subject;
-    while (_done.length > capacity) {
-      _done.remove(_done.keys.first);
-    }
-    _pending.remove(image);
-    return subject;
-  }
-
-  /// 清空（测试用）。
-  @visibleForTesting
-  void clear() {
-    _done.clear();
-    _pending.clear();
-  }
+/// 缩图后跑 [backdropSubjectFromRgba]：[backdropSubjectCache] 的分析实现。
+/// 160 像素长边、逐像素一次距离判断，最多约 2.5 万像素，在 UI isolate 上远低于
+/// 1 ms，不另起 isolate。
+Future<BackdropSubject?> analyzeBackdropSubject(
+  ImageProvider image,
+  Duration? loadTimeout,
+) async {
+  final ImageRgba? sample = await sampleImageProviderRgba(
+    image,
+    maxSide: kBackdropSubjectSampleSide,
+    loadTimeout: loadTimeout,
+  );
+  return sample == null
+      ? null
+      : backdropSubjectFromRgba(sample.pixels, sample.width, sample.height);
 }
 
-/// 全局缓存：[FushiCoverBlock] 的背景图槽读它。
-final BackdropSubjectCache backdropSubjectCache = BackdropSubjectCache();
+/// 背景图 → 主体位置的进程内缓存（同一张背景图在首页 / 库页来回切换不重算；
+/// 同路径换图后由 `evictLocalCoverCache` 清掉）。[FushiCoverBlock] 的背景图槽读它。
+final ImageAnalysisCache<BackdropSubject> backdropSubjectCache =
+    ImageAnalysisCache<BackdropSubject>(analyze: analyzeBackdropSubject);

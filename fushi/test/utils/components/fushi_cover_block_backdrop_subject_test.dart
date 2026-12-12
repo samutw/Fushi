@@ -120,14 +120,17 @@ void main() {
     Future<Rect> pumpBlock(
       WidgetTester tester,
       MemoryImage image,
-      TextDirection direction,
-    ) async {
+      TextDirection direction, {
+      bool resolveFirst = true,
+    }) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(1000, 600);
       addTearDown(tester.view.reset);
-      await tester.runAsync(() async {
-        await backdropSubjectCache.resolve(image);
-      });
+      if (resolveFirst) {
+        await tester.runAsync(() async {
+          await backdropSubjectCache.resolve(image);
+        });
+      }
       await tester.pumpWidget(
         MaterialApp(
           home: Directionality(
@@ -182,6 +185,50 @@ void main() {
         r.left + s.center * r.width,
         moreOrLessEquals(w * (1 - kFushiCoverBlockBackdropSubjectAnchor)),
       );
+    });
+
+    double backdropOpacity(WidgetTester tester) => tester
+        .widget<AnimatedOpacity>(
+          find
+              .ancestor(
+                of: find.byKey(backdropKey),
+                matching: find.byType(AnimatedOpacity),
+              )
+              .first,
+        )
+        .opacity;
+
+    testWidgets('主体位置算出前背景图透明，算出后淡入到最终位置（不先画原摆法再跳）', (
+      WidgetTester tester,
+    ) async {
+      final MemoryImage image = await banner(tester);
+      addTearDown(backdropSubjectCache.clear);
+      // 分析在真实异步里起跑（图片解码不走 FakeAsync），色块挂上时它还在飞：
+      // 色块接的是同一个请求。
+      late final Future<BackdropSubject?> inFlight;
+      await tester.runAsync(() async {
+        inFlight = backdropSubjectCache.resolve(image);
+      });
+      await pumpBlock(tester, image, TextDirection.ltr, resolveFirst: false);
+      expect(backdropSubjectCache.isResolved(image), isFalse);
+      expect(backdropOpacity(tester), 0);
+
+      await tester.runAsync(() => inFlight);
+      await tester.pumpAndSettle();
+      expect(backdropOpacity(tester), 1);
+      final Rect r = tester.getRect(find.byKey(backdropKey));
+      final BackdropSubject s = backdropSubjectCache.peek(image)!;
+      expect(
+        r.left + s.center * r.width,
+        moreOrLessEquals(w * kFushiCoverBlockBackdropSubjectAnchor),
+      );
+    });
+
+    testWidgets('缓存里已有结果：第一帧就显示，不淡入', (WidgetTester tester) async {
+      final MemoryImage image = await banner(tester);
+      addTearDown(backdropSubjectCache.clear);
+      await pumpBlock(tester, image, TextDirection.ltr);
+      expect(backdropOpacity(tester), 1);
     });
   });
 }
